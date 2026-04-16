@@ -2,50 +2,51 @@
 
 1. 核心功能流
 - 输入模块：大文本框（Textarea），支持长篇 JD 粘贴。
-- 处理模块：调用 Gemini（默认 gemini-2.0-flash，可选 1.5 Flash / 1.5 Pro），通过 System Instruction 仅提取硬核技术栈；value 为基于 JD 的频率类整数权重，不凭空捏造技术名词。
-- 可视化模块：使用 react-tagcloud（DOM）渲染；词频权重越高字号越大；蓝 / 紫 / 青色系轮换着色。
-- 交互逻辑：点击「Analyze」→ 调用 API → 解析 JSON → 更新词云；加载中禁用按钮并显示 spinner；错误在页面内展示（禁止静默失败）。
+- 处理模块（混合管线）：① 本地分词 / n-gram / HR stoplist；② `lib/jdFilterLists` 扩展黑名单（动作词、软技能、学历、业务空话等，整词与短语）在排序前剔除；③（可选）将「前 N 条候选 + tab 分隔频次」及短 JD 摘录发给 Gemini，System Prompt 定义白名单类型边界，仅 KEEP/DROP 与轻量归一化；④ 词云字号由本地频次驱动（合并后仍以本地计数为准）。
+- 可视化模块：react-tagcloud（DOM）；可选关闭 AI，仅用本地候选，无需 API Key。
+- 交互逻辑：Analyze → 本地提取 →（若开启 AI）小 payload 调 Gemini → 解析 JSON → 词云；429 配额时回退本地词云并显示黄色提示；错误仍红框展示。
 
 2. 技术栈（已实现）
 - 前端：Next.js 15 App Router + TypeScript + Tailwind CSS。
 - 词云：react-tagcloud（@types/react-tagcloud 为 devDependency）。
-- API：浏览器端 @google/generative-ai；用户自填 API Key，存 localStorage（个人工具场景；勿将 Key 提交到仓库）。
-- 额外运行时依赖（约定）：@google/generative-ai、lucide-react、react-tagcloud、clsx、tailwind-merge；框架与构建链（next、react、tailwind 等）单独管理。
+- API：浏览器端 @google/generative-ai；Key 存 localStorage；勿提交仓库。
+- 额外运行时依赖：@google/generative-ai、lucide-react、react-tagcloud、clsx、tailwind-merge。
 
 3. 已做工程决策
-- 「词频」与模型输出：采用频率类整数 score（与原文挂钩，不确定则省略），而非软技能描述。
-- JSON：支持剥离 ```json 代码块；从首个 [ 到最后一个 ] 截取数组；校验 TechKeyword[] 形状；解析失败时在 UI 展示截断后的原始片段说明。
-- 空状态：未分析时提示运行分析；成功但数组为空时提示换 JD 或模型；API 错误单独展示。
-- 模型列表：gemini-2.0-flash（默认）、gemini-1.5-flash、gemini-1.5-pro（以 Google 当前可用名为准）。
+- 默认模型：gemini-2.5-flash；下拉还可选 gemini-2.5-flash-lite、gemini-2.0-flash（旧版，免费层可能更紧）。Gemini 1.5 系列 id 已从 UI 移除（Google 侧常 404）。SDK 使用 `new GoogleGenerativeAI(key)` 默认端点，应用层不手写 v1beta。
+- 若 localStorage 存了已移除的模型名，启动时会写回默认模型 id。
+- Gemini 不再接收整篇 JD 做「全量抽取」，只接收最多约 120 条候选行，显著降低 input token；黑名单在本地先行，进一步缩短列表。
+- 白名单以「类别 + 示例」写在 Gemini System Instruction 中，不作为前端写死技术词库。
+- 模型返回项必须在候选闭集内（按规范化 key 匹配）；最终 value 以本地候选汇总为准，避免模型改数。
+- JSON 解析：去 fence、截取数组、校验形状；失败红字提示。
+- 中文 JD：`Intl.Segmenter('zh')` 分词（不可用时回退为连续汉字块）。
 
 4. 本地运行
-- 安装依赖：npm install
-- 开发：npm run dev
-- 构建：npm run build
+- npm install / npm run dev / npm run build
 
 5. 修订版 Cursor / Composer 提示（与实现对齐）
 
-Build a single-page app "JD Tech Scanner": dark minimal UI, Next.js App Router + Tailwind.
+Build "JD Tech Scanner": dark UI, Next.js App Router + Tailwind.
 
-Layout: top bar with collapsible API key field (password + show/hide toggle), persisted in localStorage; model dropdown; main split: left = large textarea for JD + Analyze button; right = tag cloud.
+Layout: collapsible API key + model; checkbox「Use AI to filter soft-skill noise」; left textarea + Analyze; right tag cloud.
 
-Additional app dependencies (besides Next/React/Tailwind toolchain): @google/generative-ai, lucide-react, react-tagcloud, clsx, tailwind-merge.
+Deps（约定额外包）：@google/generative-ai, lucide-react, react-tagcloud, clsx, tailwind-merge.
 
-Gemini: use @google/generative-ai from the browser with user-provided API key. Default model gemini-2.0-flash; optional gemini-1.5-flash / gemini-1.5-pro.
+Pipeline: (1) extractCandidates + jdFilterLists local blacklist; (2) cap list for API; (3) gemini filterCandidatesWithGemini — Technical Entity Extractor + whitelist categories; user message notes pre-blacklist + tab lines + optional JD excerpt; (4) merge allowed keys; (5) 429 → local fallback + warning.
 
-System instruction: extract HARD tech only (languages, frameworks, DBs, cloud, middleware, streaming/observability/infra); exclude soft skills, generic praise, education, years; output ONLY JSON array [{"text": string, "value": number}] with positive integer frequency-like scores grounded in the JD; omit if uncertain.
+Default model gemini-2.5-flash. No hardcoded tech allowlist driving UI.
 
-Client: non-empty JD and key validation; loading state; parse JSON (strip fences / bracket slice); validate array; inline errors on failure.
-
-TypeScript: interface TechKeyword { text: string; value: number; }
-
-Tag cloud: map to react-tagcloud Tag shape (value + count); sizes from weight; fixed blue/purple/cyan palette; responsive container.
-
-No hardcoded keyword lists driving the UI.
+排查可用模型：用当前 Google Generative Language API 文档中的 ListModels REST 说明，以与本 Key 相同的产品线查询（路径以官方文档为准，勿混用旧版 curl）。
 
 6. 主要代码路径
-- app/page.tsx — 入口挂载 JdScanner
-- app/layout.tsx、app/globals.css — 布局与暗色主题
-- components/JdScanner.tsx — UI 与交互
-- lib/gemini.ts — Gemini 调用、解析、模型常量
-- lib/cn.ts — clsx + tailwind-merge
+- app/page.tsx、app/layout.tsx、app/globals.css
+- components/JdScanner.tsx — 混合流程、开关、429 回退
+- lib/extractCandidates.ts — 本地候选与格式化
+- lib/jdFilterLists.ts — 扩展黑名单与 isBlacklistedPhrase
+- lib/gemini.ts — filterCandidatesWithGemini、解析、模型常量、isQuotaOrRateLimitError
+- lib/cn.ts
+
+7. 混合管线说明（Hybrid）
+- 重心在本地频次；扩展黑名单在本地去掉明显无效词，再交给 Gemini 做白名单类型边界过滤与轻微规范化（如 aws→AWS），不重新发明整份技术清单。
+- 关闭 AI 时零远程调用，适合配额耗尽或离线演示。
+- 勿在浏览器里手改 v1beta URL；模型 ID 仅通过下拉或 GEMINI_MODELS 修改，由 @google/generative-ai 组装请求。错误信息里出现 v1beta 多为 SDK 内部路径，不代表项目里强行指定了 apiVersion。

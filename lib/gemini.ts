@@ -1,20 +1,36 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  formatCandidatesForPrompt,
+  type CandidateKeyword,
+} from "@/lib/extractCandidates";
 
 export interface TechKeyword {
   text: string;
   value: number;
 }
 
-const SYSTEM_INSTRUCTION = `You are a professional technical recruiting assistant. Extract technical keywords from the job description (JD) the user provides.
+const FILTER_SYSTEM_INSTRUCTION = `You are a high-precision Technical Entity Extractor. You receive ONLY a pre-extracted list of candidate phrases from a job description (JD), with integer weights (tab-separated). The list was already filtered by a local blacklist; your job is to apply strict whitelist-style boundaries and remove remaining false positives.
 
-Strict filtering rules:
-- INCLUDE ONLY: programming languages, frameworks, databases, cloud platforms, middleware, data/streaming systems, observability tools, and common infrastructure (e.g. React, Go, Kubernetes, Redis, AWS, Kafka, Flink, Spark).
-- EXCLUDE: soft skills (communication, leadership), generic praise (good coding style, fast learner), education requirements, years of experience, vague phrases.
+KEEP only if the phrase is a concrete, interview-testable technical entity in one of these categories:
+- Programming languages (e.g. Java, Python, Go, TypeScript, SQL)
+- Frameworks and libraries (e.g. Spark, Flink, Spring Boot, React, FastAPI, LangChain)
+- Infrastructure and tooling (e.g. Docker, Kubernetes/K8s, Terraform, Jenkins, GitHub Actions)
+- Databases and middleware (e.g. PostgreSQL, Redis, Kafka, Pulsar, MongoDB, vector databases)
+- Cloud platforms and named services (e.g. AWS and components like S3, SageMaker; Azure; GCP/Vertex; Databricks)
+- Core technical architecture/concepts (e.g. RAG, multi-agent systems, microservices, CI/CD, ETL, MLOps, REST/gRPC APIs)
 
-Output rules:
-- Return ONLY a valid JSON array, no markdown fences, no commentary before or after.
-- Format: [{"text": "AWS", "value": 10}, {"text": "Kafka", "value": 8}]
-- "value" must be a positive integer representing frequency-like importance derived ONLY from this JD (roughly proportional to how strongly or often the technology appears). Do not invent technologies not grounded in the text. If uncertain, omit rather than guess.`;
+DROP all of the following even if they appear as candidates:
+- Action/process verbs used as fluff: design, build, deploy, implement, collaborate, lead, develop, ownership, authorship, when they are not part of a proper product name exactly as listed
+- Vague adjectives and filler: working knowledge, deep knowledge, extensive experience, familiar with, proficient in, strong, excellent, advanced, good, etc.
+- Soft skills and process-only framing: communication, problem solving, mentoring, agile, scrum, coding style, documentation-only, etc.
+- Education, internships, timelines: internship, undergraduate, master, PhD, summer 2026, related discipline, etc.
+- Generic business narrative: business owners, capital, market strategy, societal impact, growth journey, etc.
+
+Rules:
+- Output ONLY a JSON array: [{"text": string, "value": number}, ...] with no markdown, no commentary.
+- Include only KEEP items. Each "value" MUST exactly match the weight given for that phrase in the input. Prefer one output row per input line; if you merge obvious duplicate variants of the same technology into one canonical name, "value" must be the sum of their input weights.
+- Do not invent technologies: every "text" must correspond to the candidate list (after canonical merge among listed variants only).
+- If uncertain, DROP.`;
 
 function stripJsonFences(raw: string): string {
   let s = raw.trim();
@@ -65,8 +81,7 @@ export function parseTechKeywordsFromModelText(raw: string): TechKeyword[] {
   try {
     jsonStr = extractJsonArrayString(raw);
   } catch (e) {
-    const snippet =
-      raw.length > 400 ? `${raw.slice(0, 400)}…` : raw;
+    const snippet = raw.length > 400 ? `${raw.slice(0, 400)}…` : raw;
     throw new Error(
       `${e instanceof Error ? e.message : "Parse error"} Raw response (truncated): ${snippet}`
     );
@@ -75,29 +90,62 @@ export function parseTechKeywordsFromModelText(raw: string): TechKeyword[] {
   try {
     parsed = JSON.parse(jsonStr);
   } catch {
-    const snippet =
-      raw.length > 400 ? `${raw.slice(0, 400)}…` : raw;
+    const snippet = raw.length > 400 ? `${raw.slice(0, 400)}…` : raw;
     throw new Error(`Invalid JSON. Raw response (truncated): ${snippet}`);
   }
   return validateKeywords(parsed);
 }
 
-export async function analyzeJdWithGemini(
+function buildFilterUserMessage(
+  lines: string,
+  jdExcerpt?: string
+): string {
+  let body = `Candidates were pre-filtered by a local blacklist; apply whitelist boundaries above and drop any remaining false positives.
+
+Candidate phrases with local frequencies (tab-separated: text<TAB>count). Highest frequency first:
+
+${lines}
+
+Rules: Return JSON array only. Each "text" must be a kept technology phrase; each "value" must match the given count for that phrase (or the sum if you merged listed variants into one canonical name). Do not add phrases that are not in the list.`;
+
+  if (jdExcerpt && jdExcerpt.trim().length > 0) {
+    const ex =
+      jdExcerpt.length > 800 ? `${jdExcerpt.slice(0, 800)}…` : jdExcerpt;
+    body += `
+
+JD excerpt for context (may be incomplete):
+---
+${ex}
+---`;
+  }
+  return body;
+}
+
+export async function filterCandidatesWithGemini(
   apiKey: string,
-  jd: string,
-  modelId: GeminiModelId
+  modelId: GeminiModelId,
+  candidates: CandidateKeyword[],
+  options?: { jdExcerpt?: string }
 ): Promise<TechKeyword[]> {
+  if (candidates.length === 0) return [];
+
+  const lines = formatCandidatesForPrompt(candidates);
   const genAI = new GoogleGenerativeAI(apiKey);
   const model = genAI.getGenerativeModel({
     model: modelId,
-    systemInstruction: SYSTEM_INSTRUCTION,
+    systemInstruction: FILTER_SYSTEM_INSTRUCTION,
   });
+
+  const userText = buildFilterUserMessage(
+    lines,
+    options?.jdExcerpt?.trim() || undefined
+  );
 
   const result = await model.generateContent({
     contents: [
       {
         role: "user",
-        parts: [{ text: `Job description:\n\n${jd}` }],
+        parts: [{ text: userText }],
       },
     ],
   });
@@ -108,9 +156,12 @@ export async function analyzeJdWithGemini(
 }
 
 export const GEMINI_MODELS = [
-  { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
-  { id: "gemini-1.5-flash", label: "Gemini 1.5 Flash" },
-  { id: "gemini-1.5-pro", label: "Gemini 1.5 Pro" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (default)" },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite" },
+  {
+    id: "gemini-2.0-flash",
+    label: "Gemini 2.0 Flash (legacy; may hit strict free-tier limits)",
+  },
 ] as const;
 
 export type GeminiModelId = (typeof GEMINI_MODELS)[number]["id"];
@@ -119,4 +170,13 @@ export const DEFAULT_MODEL_ID: GeminiModelId = GEMINI_MODELS[0].id;
 
 export function isGeminiModelId(id: string): id is GeminiModelId {
   return GEMINI_MODELS.some((m) => m.id === id);
+}
+
+export function isQuotaOrRateLimitError(e: unknown): boolean {
+  const s = e instanceof Error ? e.message : String(e);
+  return (
+    /\b429\b/.test(s) ||
+    (/quota/i.test(s) && /exceed/i.test(s)) ||
+    /resource_exhausted/i.test(s)
+  );
 }
