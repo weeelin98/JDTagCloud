@@ -1,0 +1,51 @@
+一、项目计划书 (Plan Document)
+
+1. 核心功能流
+- 输入模块：大文本框（Textarea），支持长篇 JD 粘贴。
+- 处理模块：调用 Gemini（默认 gemini-2.0-flash，可选 1.5 Flash / 1.5 Pro），通过 System Instruction 仅提取硬核技术栈；value 为基于 JD 的频率类整数权重，不凭空捏造技术名词。
+- 可视化模块：使用 react-tagcloud（DOM）渲染；词频权重越高字号越大；蓝 / 紫 / 青色系轮换着色。
+- 交互逻辑：点击「Analyze」→ 调用 API → 解析 JSON → 更新词云；加载中禁用按钮并显示 spinner；错误在页面内展示（禁止静默失败）。
+
+2. 技术栈（已实现）
+- 前端：Next.js 15 App Router + TypeScript + Tailwind CSS。
+- 词云：react-tagcloud（@types/react-tagcloud 为 devDependency）。
+- API：浏览器端 @google/generative-ai；用户自填 API Key，存 localStorage（个人工具场景；勿将 Key 提交到仓库）。
+- 额外运行时依赖（约定）：@google/generative-ai、lucide-react、react-tagcloud、clsx、tailwind-merge；框架与构建链（next、react、tailwind 等）单独管理。
+
+3. 已做工程决策
+- 「词频」与模型输出：采用频率类整数 score（与原文挂钩，不确定则省略），而非软技能描述。
+- JSON：支持剥离 ```json 代码块；从首个 [ 到最后一个 ] 截取数组；校验 TechKeyword[] 形状；解析失败时在 UI 展示截断后的原始片段说明。
+- 空状态：未分析时提示运行分析；成功但数组为空时提示换 JD 或模型；API 错误单独展示。
+- 模型列表：gemini-2.0-flash（默认）、gemini-1.5-flash、gemini-1.5-pro（以 Google 当前可用名为准）。
+
+4. 本地运行
+- 安装依赖：npm install
+- 开发：npm run dev
+- 构建：npm run build
+
+5. 修订版 Cursor / Composer 提示（与实现对齐）
+
+Build a single-page app "JD Tech Scanner": dark minimal UI, Next.js App Router + Tailwind.
+
+Layout: top bar with collapsible API key field (password + show/hide toggle), persisted in localStorage; model dropdown; main split: left = large textarea for JD + Analyze button; right = tag cloud.
+
+Additional app dependencies (besides Next/React/Tailwind toolchain): @google/generative-ai, lucide-react, react-tagcloud, clsx, tailwind-merge.
+
+Gemini: use @google/generative-ai from the browser with user-provided API key. Default model gemini-2.0-flash; optional gemini-1.5-flash / gemini-1.5-pro.
+
+System instruction: extract HARD tech only (languages, frameworks, DBs, cloud, middleware, streaming/observability/infra); exclude soft skills, generic praise, education, years; output ONLY JSON array [{"text": string, "value": number}] with positive integer frequency-like scores grounded in the JD; omit if uncertain.
+
+Client: non-empty JD and key validation; loading state; parse JSON (strip fences / bracket slice); validate array; inline errors on failure.
+
+TypeScript: interface TechKeyword { text: string; value: number; }
+
+Tag cloud: map to react-tagcloud Tag shape (value + count); sizes from weight; fixed blue/purple/cyan palette; responsive container.
+
+No hardcoded keyword lists driving the UI.
+
+6. 主要代码路径
+- app/page.tsx — 入口挂载 JdScanner
+- app/layout.tsx、app/globals.css — 布局与暗色主题
+- components/JdScanner.tsx — UI 与交互
+- lib/gemini.ts — Gemini 调用、解析、模型常量
+- lib/cn.ts — clsx + tailwind-merge
